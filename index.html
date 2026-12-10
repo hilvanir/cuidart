@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Cuidart">
-<script src="config.js"></script>
+<script src="config.js?v=3"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{--teal:#0f7d9c;--teal-d:#0b5f77;--amber:#e8a13a;--bg:#eef6f8;--card:#fff;--txt:#17323b;--mut:#5b7a84;--line:#d7e6ea;--red:#c0392b}
@@ -35,6 +35,9 @@ label{font-size:13px;font-weight:600;color:var(--mut)}
 .item{border-top:1px solid var(--line);padding:10px 0}.item:first-of-type{border-top:0}
 .item b{font-size:15px}.item .mut{margin-top:2px}
 .hidden{display:none!important}
+.alert{border:1px solid #e0a49d!important;background:#fdecea}
+.alert h2{color:var(--red)}
+.okmsg{border:1px solid #a8d5a2!important;background:#eaf7e9}
 #installBar{background:#fff3d6;border:1px solid #f0d48a}
 footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-size:12.5px;text-align:center}
 </style>
@@ -52,14 +55,25 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
 <main>
   <div class="card hidden" id="installBar"><b>Cuidart na tela inicial</b><p class="mut">Instale como aplicativo: no Android toque em Instalar; no iPhone, Compartilhar → Adicionar à Tela de Início.</p><button class="btn" id="installBtn">Instalar aplicativo</button></div>
 
+  <section id="view-recovery" class="card hidden" style="border:2px solid var(--teal)">
+    <h2>Criar nova senha</h2>
+    <p class="mut">Você chegou pelo link de recuperação de senha. Digite a nova senha abaixo e toque em Salvar nova senha.</p>
+    <label>Nova senha</label><input id="newPass" type="password" placeholder="Mínimo de 6 caracteres" autocomplete="new-password">
+    <label>Repetir a nova senha</label><input id="newPass2" type="password" placeholder="Digite a nova senha de novo" autocomplete="new-password">
+    <button class="btn" id="savePassBtn">Salvar nova senha</button>
+    <p class="mut" id="recoveryMsg"></p>
+  </section>
+
   <section id="view-auth" class="card">
     <h2>Entrar no Cuidart</h2>
     <p class="mut">Todos veem tudo. O login só identifica quem está usando, para registrar quem postou ou confirmou. Crie sua conta com e-mail e senha — a primeira conta pode ser a da família.</p>
     <label>E-mail</label><input id="authEmail" type="email" placeholder="voce@email.com" autocomplete="email">
     <label>Senha</label><input id="authPass" type="password" placeholder="Senha" autocomplete="current-password">
     <div class="row"><button class="btn" id="signinBtn">Entrar</button><button class="btn ghost" id="signupBtn">Criar conta</button></div>
+    <button class="btn ghost" id="forgotBtn" style="margin-top:8px">Esqueci a senha</button>
     <p class="mut" id="authMsg"></p>
-    <details><summary class="mut">Configuração do Supabase (só na primeira vez)</summary>
+    <p class="mut" id="forgotMsg"></p>
+    <details id="cfgDetails"><summary class="mut">Configuração do Supabase (só na primeira vez)</summary>
       <label>URL do projeto</label><input id="cfgUrl" value="https://zoppjzsangsgmmjzyipd.supabase.co">
       <label>Chave pública (anon)</label><input id="cfgKey" type="password" placeholder="Cole a anon key do projeto cuidart">
       <button class="btn ghost" id="saveCfgBtn">Salvar configuração neste aparelho</button>
@@ -68,6 +82,11 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
   </section>
 
   <section id="view-app" class="hidden">
+    <div class="card alert hidden" id="loadError">
+      <h2>Não consegui carregar os dados</h2>
+      <p class="mut" id="loadErrorMsg"></p>
+      <button class="btn" id="retryLoadBtn">Tentar de novo</button>
+    </div>
     <div class="card">
       <h2>Arthur, 8 anos</h2>
       <span class="badge">Autismo (TEA) — Diagnóstico principal</span>
@@ -85,7 +104,7 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
 const SUPABASE_URL = (window.CUIDART_CONFIG && window.CUIDART_CONFIG.url) || localStorage.getItem('cuidart_sb_url') || 'https://zoppjzsangsgmmjzyipd.supabase.co';
 let SUPABASE_KEY = (window.CUIDART_CONFIG && window.CUIDART_CONFIG.anonKey) || localStorage.getItem('cuidart_sb_anon') || '';
 document.getElementById('cfgUrl').value = SUPABASE_URL;
-let sb = null, session = null, data = {profiles:[],appointments:[],medications:[],documents:[],messages:[],routine_items:[]};
+let sb = null, session = null, recoveryMode = false, data = {profiles:[],appointments:[],medications:[],documents:[],messages:[],routine_items:[]};
 let tab = 'inicio', deferredPrompt = null;
 const TABS = [['inicio','Início'],['agenda','Agenda'],['remedios','Remédios'],['documentos','Documentos'],['mural','Mural'],['rotina','Rotina'],['equipe','Equipe']];
 const QUICK = {
@@ -121,20 +140,42 @@ const SEED = {
     ['Fonoaudióloga com Simone - Arthur','Simone','2026-12-11T14:30:00-03:00','2026-12-11T15:00:00-03:00','','Toda sexta-feira'],
     ['Psicóloga ABA - Arthur','Psicóloga ABA','2027-01-07T16:00:00-03:00','2027-01-07T16:30:00-03:00','','Toda quinta-feira, a partir de janeiro de 2027']]
 };
-function client(){ if(!sb){ if(!SUPABASE_KEY) throw new Error('Falta a chave pública do Supabase. Abra a configuração na tela de login.'); sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY); } return sb; }
+function client(){ if(!sb){ if(!window.supabase) throw new Error('Não consegui carregar a biblioteca do Supabase. Verifique a internet e recarregue a página.'); if(!SUPABASE_KEY) throw new Error('Falta a chave pública do Supabase. Abra a configuração na tela de login.'); sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY); } return sb; }
+function setBusy(btn, busyText){ if(!btn) return; if(busyText===null){ btn.disabled=false; btn.textContent=btn.dataset.label||btn.textContent; delete btn.dataset.label; } else { if(!btn.dataset.label) btn.dataset.label=btn.textContent; btn.disabled=true; btn.textContent=busyText; } }
+function isRecoveryLink(){ const h=location.hash||''; const q=location.search||''; return h.includes('type=recovery') || q.includes('type=recovery'); }
+function showRecovery(){
+  recoveryMode = true;
+  document.getElementById('view-recovery').classList.remove('hidden');
+  document.getElementById('view-auth').classList.add('hidden');
+  document.getElementById('view-app').classList.add('hidden');
+  document.getElementById('logoutBtn').classList.add('hidden');
+  document.getElementById('tabs').innerHTML='';
+  // Limpa o token da URL para um recarregamento não reabrir este cartão sem sessão válida.
+  if(location.hash) history.replaceState(null,'',location.pathname+location.search);
+}
+function showLoadError(errs){ const b=document.getElementById('loadError'); b.classList.remove('hidden'); document.getElementById('loadErrorMsg').textContent = errs.join(' | ') + ' — os dados podem estar desatualizados. Toque em Tentar de novo.'; }
+function hideLoadError(){ document.getElementById('loadError').classList.add('hidden'); }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmt(dt){ if(!dt) return ''; const d=new Date(dt); return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
 async function loadAll(){
-  const c = client();
+  // Nunca deixa estourar: antes, se client() falhava, o erro caía no catch do
+  // checkSession e era escrito num #authMsg invisível (tela de login escondida),
+  // e o app ficava com abas visíveis, perfil vazio e "Nenhum compromisso" sem explicar nada.
+  let c;
+  try{ c = client(); }catch(e){ showLoadError(['conexão: '+e.message]); render(); return; }
   let errs=[];
   for(const t of Object.keys(data)){
-    try{
-      const {data:rows, error} = await c.from(t).select('*').order('created_at',{ascending:true});
-      if(error) throw error; data[t]=rows||[];
-    }catch(e){ errs.push(t+': '+e.message); data[t]=data[t]||[]; }
+    let ok=false;
+    for(let attempt=1; attempt<=2 && !ok; attempt++){
+      try{
+        const {data:rows, error} = await c.from(t).select('*').order('created_at',{ascending:true});
+        if(error) throw error; data[t]=rows||[]; ok=true;
+      }catch(e){ if(attempt===2) errs.push(t+': '+e.message); }
+    }
+    if(!ok) data[t]=data[t]||[];
   }
   render();
-  if(errs.length) document.getElementById('tabContent').insertAdjacentHTML('beforeend','<div class="card"><h2>Não consegui carregar os dados</h2><p class="mut">'+esc(errs.join(' | '))+'</p><p class="mut">Saia e entre de novo. Se continuar, fale com o Hilvanir.</p></div>');
+  if(errs.length) showLoadError(errs); else hideLoadError();
 }
 function activeProfile(){ const s=document.getElementById('activeProfile'); return data.profiles.find(p=>p.name===s.value) || data.profiles[0]; }
 function renderTabs(){ document.getElementById('tabs').innerHTML = TABS.map(([k,l])=>`<button class="${tab===k?'on':''}" data-tab="${k}">${l}</button>`).join('');
@@ -143,7 +184,9 @@ function render(){
   renderTabs();
   const sel=document.getElementById('activeProfile');
   const cur=sel.value;
-  sel.innerHTML = data.profiles.map(p=>`<option ${p.name===cur?'selected':''}>${esc(p.name)}</option>`).join('');
+  sel.innerHTML = data.profiles.length
+    ? data.profiles.map(p=>`<option ${p.name===cur?'selected':''}>${esc(p.name)}</option>`).join('')
+    : '<option value="" disabled selected>Nenhum perfil carregado</option>';
   const prof = activeProfile();
   const acts = QUICK[prof?.role] || QUICK['Pai — visão completa'];
   document.getElementById('quickActions').innerHTML = acts.map(([label,cat])=>`<button class="btn ghost" onclick="quickDoc('${esc(cat)}','${esc(label)}')">Anexar ${esc(label.toLowerCase())}</button>`).join('') + `<button class="btn ghost" onclick="setTab('mural')">Postar no mural</button>`;
@@ -153,7 +196,8 @@ function render(){
     const last=data.messages[data.messages.length-1];
     h=`<div class="card"><h2>Próximos compromissos</h2>${next.length?next.map(a=>`<div class="item"><b>${esc(a.title)}</b><div class="mut">${fmt(a.starts_at)}${a.location?` · ${esc(a.location)}`:''}</div></div>`).join(''):'<p class="mut">Nenhum compromisso futuro cadastrado.</p>'}</div>
     <div class="card"><h2>Mural da equipe</h2>${last?`<div class="item"><span class="pill">${esc(last.kind||'recado')}</span> <b>${esc(last.author||'')}</b><div>${esc(last.body)}</div></div>`:'<p class="mut">Nenhuma mensagem ainda.</p>'}<button class="btn ghost" onclick="setTab('mural')">Ver mural completo</button></div>
-    <div class="card"><h2>Medicações de hoje</h2>${data.medications.map(m=>`<div class="item"><b>${esc(m.name)}</b><div class="mut">${esc(m.instructions||'')}</div></div>`).join('')||'<p class="mut">Nenhuma medicação cadastrada.</p>'}</div>`;
+    <div class="card"><h2>Medicações de hoje</h2>${data.medications.map(m=>`<div class="item"><b>${esc(m.name)}</b><div class="mut">${esc(m.instructions||'')}</div></div>`).join('')||'<p class="mut">Nenhuma medicação cadastrada.</p>'}</div>
+    ${data.profiles.length===0?'<div class="card"><h2>Dados ainda não carregados</h2><p class="mut">Os perfis, a agenda, os remédios e os documentos ainda não apareceram. Toque para semear os dados reais do Cuidart (só preenche as tabelas que estão vazias).</p><button class="btn" onclick="seedAll()">Semear dados do Cuidart</button></div>':''}`;
   } else if(tab==='agenda'){
     h=`<div class="card"><h2>Agenda</h2>${[...data.appointments].sort((a,b)=>new Date(a.starts_at)-new Date(b.starts_at)).map(a=>`<div class="item"><b>${esc(a.title)}</b><div class="mut">${fmt(a.starts_at)} — ${fmt(a.ends_at)}${a.location?` · ${esc(a.location)}`:''}${a.notes?` · ${esc(a.notes)}`:''}</div></div>`).join('')||'<p class="mut">Nenhum compromisso.</p>'}
     <h3>Adicionar compromisso</h3><label>Título</label><input id="fApTitle" placeholder="Ex.: Musicoterapia com Mel - Arthur"><div class="row"><div><label>Início</label><input id="fApStart" type="datetime-local"></div><div><label>Fim</label><input id="fApEnd" type="datetime-local"></div></div><label>Local</label><input id="fApLoc"><button class="btn" onclick="addAppointment()">Adicionar</button></div>`;
@@ -185,36 +229,102 @@ window.addDocument=async()=>{try{await insert('documents',{title:document.getEle
 window.addMessage=async()=>{try{await insert('messages',{author:activeProfile()?.name||session?.user?.email||'',kind:document.getElementById('fMsgKind').value,body:document.getElementById('fMsgBody').value});}catch(e){alert('Erro: '+e.message)}};
 window.addRoutine=async()=>{try{await insert('routine_items',{title:document.getElementById('fRtTitle').value,time_text:document.getElementById('fRtTime').value});}catch(e){alert('Erro: '+e.message)}};
 window.addProfile=async()=>{try{await insert('profiles',{name:document.getElementById('fPrName').value,role:document.getElementById('fPrRole').value,email:document.getElementById('fPrEmail').value,phone:document.getElementById('fPrPhone').value});}catch(e){alert('Erro: '+e.message)}};
+async function tableIsEmpty(c, table){
+  const {count, error} = await c.from(table).select('*', {count:'exact', head:true});
+  if(error) throw new Error(table+': '+error.message);
+  return (count||0)===0;
+}
 window.seedAll=async()=>{
+  // Antes inseria sem verificar: tocar duas vezes duplicava perfis, remédios, documentos e compromissos.
+  // Agora só preenche as tabelas que estão vazias.
   try{
     const c=client();
-    for(const [name,role] of SEED.profiles) await c.from('profiles').insert({name,role,email:'',phone:''});
-    for(const [name,instructions] of SEED.medications) await c.from('medications').insert({name,instructions});
-    for(const [title,category,doc_date,summary] of SEED.documents) await c.from('documents').insert({title,category,doc_date,summary});
-    for(const [author,kind,body] of SEED.messages) await c.from('messages').insert({author,kind,body});
-    for(const [title,time_text] of SEED.routine_items) await c.from('routine_items').insert({title,time_text});
-    for(const [title,profile_name,starts_at,ends_at,location,notes] of SEED.appointments) await c.from('appointments').insert({title,profile_name,starts_at,ends_at,location,notes});
-    alert('Dados do Cuidart semeados.'); await loadAll();
+    const empty={};
+    for(const t of Object.keys(data)) empty[t]=await tableIsEmpty(c,t);
+    if(empty.profiles) for(const [name,role] of SEED.profiles) await c.from('profiles').insert({name,role,email:'',phone:''});
+    if(empty.medications) for(const [name,instructions] of SEED.medications) await c.from('medications').insert({name,instructions});
+    if(empty.documents) for(const [title,category,doc_date,summary] of SEED.documents) await c.from('documents').insert({title,category,doc_date,summary});
+    if(empty.messages) for(const [author,kind,body] of SEED.messages) await c.from('messages').insert({author,kind,body});
+    if(empty.routine_items) for(const [title,time_text] of SEED.routine_items) await c.from('routine_items').insert({title,time_text});
+    if(empty.appointments) for(const [title,profile_name,starts_at,ends_at,location,notes] of SEED.appointments) await c.from('appointments').insert({title,profile_name,starts_at,ends_at,location,notes});
+    const seeded=Object.keys(empty).filter(t=>empty[t]);
+    alert(seeded.length?('Dados do Cuidart semeados: '+seeded.join(', ')+'.'):'As tabelas já tinham dados — nada foi duplicado.');
+    await loadAll();
   }catch(e){alert('Erro ao semear: '+e.message)}
 };
+function watchAuth(){
+  // O Supabase dispara PASSWORD_RECOVERY quando o link de recuperação é processado.
+  // Antes ninguém ouvia esse evento: o link só abria a tela inicial, sem opção de trocar a senha.
+  try{ client().auth.onAuthStateChange((event)=>{ if(event==='PASSWORD_RECOVERY') showRecovery(); }); }catch(e){}
+}
 async function checkSession(){
   try{ const {data:{session:s}} = await client().auth.getSession(); session=s;
+    // Link de recuperação: o supabase-js já cria a sessão a partir do #access_token,
+    // mas a tela precisa ser a de criar nova senha — não a inicial.
+    if(recoveryMode || isRecoveryLink()){ showRecovery(); return; }
     document.getElementById('view-auth').classList.toggle('hidden', !!s);
     document.getElementById('view-app').classList.toggle('hidden', !s);
     document.getElementById('logoutBtn').classList.toggle('hidden', !s);
     if(s){ render(); await loadAll(); }
   }catch(e){ document.getElementById('authMsg').textContent = e.message; }
 }
-document.getElementById('signinBtn').onclick=async()=>{try{const {error}=await client().auth.signInWithPassword({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; await checkSession();}catch(e){document.getElementById('authMsg').textContent=e.message;}};
-document.getElementById('signupBtn').onclick=async()=>{try{const {error}=await client().auth.signUp({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; document.getElementById('authMsg').textContent='Conta criada. Verifique o e-mail se o Supabase pedir confirmação, depois toque em Entrar.';}catch(e){document.getElementById('authMsg').textContent=e.message;}};
+document.getElementById('signinBtn').onclick=async()=>{const b=document.getElementById('signinBtn'); setBusy(b,'Entrando…'); try{const {error}=await client().auth.signInWithPassword({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; await checkSession();}catch(e){document.getElementById('authMsg').textContent=e.message;}finally{setBusy(b,null);}};
+document.getElementById('signupBtn').onclick=async()=>{const b=document.getElementById('signupBtn'); setBusy(b,'Criando…'); try{const {error}=await client().auth.signUp({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; document.getElementById('authMsg').textContent='Conta criada. Verifique o e-mail se o Supabase pedir confirmação, depois toque em Entrar.';}catch(e){document.getElementById('authMsg').textContent=e.message;}finally{setBusy(b,null);}};
+document.getElementById('forgotBtn').onclick=async()=>{
+  const b=document.getElementById('forgotBtn'), m=document.getElementById('forgotMsg');
+  const email=document.getElementById('authEmail').value.trim();
+  if(!email){ m.textContent='Digite seu e-mail no campo acima primeiro.'; return; }
+  setBusy(b,'Enviando…');
+  try{
+    const {error}=await client().auth.resetPasswordForEmail(email,{redirectTo:'https://cuidart-cyan.vercel.app/'});
+    if(error) throw error;
+    m.textContent='Se esse e-mail tiver uma conta, você vai receber um link para criar uma nova senha. O link vale 60 minutos — abra-o e crie a senha na tela que vai aparecer.';
+  }catch(e){ m.textContent=e.message; }finally{ setBusy(b,null); }
+};
+document.getElementById('savePassBtn').onclick=async()=>{
+  const b=document.getElementById('savePassBtn'), m=document.getElementById('recoveryMsg');
+  const p1=document.getElementById('newPass').value, p2=document.getElementById('newPass2').value;
+  if(p1.length<6){ m.textContent='A senha precisa ter no mínimo 6 caracteres.'; return; }
+  if(p1!==p2){ m.textContent='As duas senhas não são iguais.'; return; }
+  setBusy(b,'Salvando…');
+  try{
+    const {error}=await client().auth.updateUser({password:p1});
+    if(error) throw error;
+    m.textContent='Nova senha salva. Você já está dentro do Cuidart.';
+    recoveryMode = false;
+    document.getElementById('view-recovery').classList.add('hidden');
+    await checkSession();
+  }catch(e){ m.textContent='Não consegui salvar a nova senha: '+e.message+' — peça um novo link em Esqueci a senha.'; }
+  finally{ setBusy(b,null); }
+};
+document.getElementById('retryLoadBtn').onclick=()=>{ hideLoadError(); loadAll(); };
 document.getElementById('logoutBtn').onclick=async()=>{await client().auth.signOut(); location.reload();};
 document.getElementById('saveCfgBtn').onclick=()=>{localStorage.setItem('cuidart_sb_url',document.getElementById('cfgUrl').value);localStorage.setItem('cuidart_sb_anon',document.getElementById('cfgKey').value);location.reload();};
 document.getElementById('activeProfile').onchange=render;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;document.getElementById('installBar').classList.remove('hidden');});
 document.getElementById('installBtn').onclick=async()=>{if(deferredPrompt){deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;}else{alert('No iPhone: Compartilhar → Adicionar à Tela de Início. No Android, use o menu do navegador → Instalar aplicativo.');}};
-if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+// Força a atualização do service worker a cada carregamento e recarrega a página
+// uma única vez quando uma versão nova assume o controle — sem isso, o celular
+// continuava com o SW v1/v2 (que cacheava index.html e dados vazios) por dias.
+if('serviceWorker' in navigator){
+  const hadController=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg=>{
+    reg.update().catch(()=>{});
+    reg.addEventListener('updatefound',()=>{
+      const nw=reg.installing;
+      if(nw) nw.addEventListener('statechange',()=>{
+        if(nw.state==='activated' && hadController && !sessionStorage.getItem('cuidart_sw_reloaded')){
+          sessionStorage.setItem('cuidart_sw_reloaded','1'); location.reload();
+        }
+      });
+    });
+  }).catch(()=>{});
+}
 if(window.matchMedia('(display-mode: standalone)').matches) document.getElementById('installBar').classList.add('hidden');
-if(SUPABASE_KEY) checkSession();
+// Quando a chave já vem do Vercel, o bloco de configuração manual só confunde (campo vazio).
+if(window.CUIDART_CONFIG && window.CUIDART_CONFIG.anonKey) document.getElementById('cfgDetails').style.display='none';
+if(SUPABASE_KEY){ watchAuth(); checkSession(); }
+else { document.getElementById('authMsg').textContent='Falta a chave pública do Supabase. Abra a configuração abaixo e salve a chave, ou configure no Vercel.'; }
 </script>
 </body>
 </html>
