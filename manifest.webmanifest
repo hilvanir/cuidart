@@ -1,0 +1,1 @@
+{"background_color":"#eef6f8","description":"Cuidart — o portal de cuidados do Arthur","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"icon.svg","type":"image/svg+xml"},{"purpose":"maskable","sizes":"512x512","src":"icon.svg","type":"image/svg+xml"}],"name":"Cuidart","short_name":"Cuidart","start_url":"./index.html","theme_color":"#0f7d9c"}
