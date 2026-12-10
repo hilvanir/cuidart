@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Cuidart">
-<script src="config.js?v=3"></script>
+<script src="config.js?v=4"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{--teal:#0f7d9c;--teal-d:#0b5f77;--amber:#e8a13a;--bg:#eef6f8;--card:#fff;--txt:#17323b;--mut:#5b7a84;--line:#d7e6ea;--red:#c0392b}
@@ -61,6 +61,7 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
     <label>Nova senha</label><input id="newPass" type="password" placeholder="Mínimo de 6 caracteres" autocomplete="new-password">
     <label>Repetir a nova senha</label><input id="newPass2" type="password" placeholder="Digite a nova senha de novo" autocomplete="new-password">
     <button class="btn" id="savePassBtn">Salvar nova senha</button>
+    <button class="btn ghost" id="cancelRecoveryBtn" style="margin-top:8px">Voltar para entrar</button>
     <p class="mut" id="recoveryMsg"></p>
   </section>
 
@@ -142,16 +143,103 @@ const SEED = {
 };
 function client(){ if(!sb){ if(!window.supabase) throw new Error('Não consegui carregar a biblioteca do Supabase. Verifique a internet e recarregue a página.'); if(!SUPABASE_KEY) throw new Error('Falta a chave pública do Supabase. Abra a configuração na tela de login.'); sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY); } return sb; }
 function setBusy(btn, busyText){ if(!btn) return; if(busyText===null){ btn.disabled=false; btn.textContent=btn.dataset.label||btn.textContent; delete btn.dataset.label; } else { if(!btn.dataset.label) btn.dataset.label=btn.textContent; btn.disabled=true; btn.textContent=busyText; } }
-function isRecoveryLink(){ const h=location.hash||''; const q=location.search||''; return h.includes('type=recovery') || q.includes('type=recovery'); }
-function showRecovery(){
+let recoveryReady = false, recoveryReturnToApp = false, codeExchangeAttempted = false;
+function recoveryParams(){
+  const q = new URLSearchParams(location.search||'');
+  const h = new URLSearchParams((location.hash||'').replace(/^#/,''));
+  return {
+    code: q.get('code') || h.get('code') || '',
+    token_hash: q.get('token_hash') || h.get('token_hash') || '',
+    type: q.get('type') || h.get('type') || '',
+    hasAccessToken: !!h.get('access_token'),
+    error: q.get('error') || h.get('error') || '',
+    errorDesc: q.get('error_description') || h.get('error_description') || ''
+  };
+}
+function hasRecoverySignal(){
+  const p = recoveryParams();
+  return !!(p.code || p.token_hash || p.type==='recovery' || p.hasAccessToken);
+}
+function isRecoveryLink(){ return hasRecoverySignal(); }
+function setRecoveryReady(ready, msg){
+  recoveryReady = ready;
+  document.getElementById('savePassBtn').disabled = !ready;
+  if(msg) document.getElementById('recoveryMsg').textContent = msg;
+}
+function showRecoveryCard(){
   recoveryMode = true;
+  sessionStorage.setItem('cuidart_recovery','1');
   document.getElementById('view-recovery').classList.remove('hidden');
   document.getElementById('view-auth').classList.add('hidden');
   document.getElementById('view-app').classList.add('hidden');
   document.getElementById('logoutBtn').classList.add('hidden');
   document.getElementById('tabs').innerHTML='';
-  // Limpa o token da URL para um recarregamento não reabrir este cartão sem sessão válida.
-  if(location.hash) history.replaceState(null,'',location.pathname+location.search);
+}
+function cleanRecoveryUrl(){
+  // Só depois da sessão estabelecida: tira code/token da URL para um
+  // recarregamento não tentar trocar o código de novo (ele só vale uma vez).
+  try{
+    const u = new URL(location.href);
+    u.searchParams.delete('code'); u.searchParams.delete('token_hash'); u.searchParams.delete('type');
+    u.hash = '';
+    history.replaceState(null,'',u.pathname+u.search+(u.hash||''));
+  }catch(e){}
+}
+function showRecovery(){ showRecoveryCard(); }
+async function waitForSession(ms){
+  const end = Date.now()+ms;
+  while(Date.now()<end){
+    try{ const {data:{session:s}} = await client().auth.getSession(); if(s){ session=s; return s; } }catch(e){}
+    await new Promise(r=>setTimeout(r,250));
+  }
+  return null;
+}
+async function handleRecoveryLink(){
+  // Caminho do link de recuperação, em todas as formas que o Supabase envia:
+  //  - implícito: #access_token=...&type=recovery
+  //  - PKCE: ?code=... (precisa de exchangeCodeForSession; o código só vale
+  //    5 minutos, uma vez, e só no navegador que pediu a redefinição)
+  //  - token_hash: ?token_hash=...&type=recovery (verifyOtp, funciona em outro aparelho)
+  // Antes o código só olhava "type=recovery" no hash, então o link real com
+  // ?code= passava batido e abria a tela inicial sem o cartão de nova senha.
+  const p = recoveryParams();
+  const storedFlag = sessionStorage.getItem('cuidart_recovery')==='1';
+  if(!p.code && !p.token_hash && p.type!=='recovery' && !p.hasAccessToken && !storedFlag) return false;
+  showRecoveryCard();
+  setRecoveryReady(false,'Verificando o link de recuperação… aguarde.');
+  if(p.error){
+    setRecoveryReady(false,'O link de recuperação não funcionou: '+(p.errorDesc||p.error)+' — peça um novo link pelo botão “Esqueci a senha” na tela de entrar, neste mesmo navegador.');
+    return true;
+  }
+  // 1) Espera a troca automática do supabase-js terminar (ele tenta sozinho
+  //    ao criar o cliente). Não trocar o código à mão antes disso: um código
+  //    só vale uma vez, e a segunda troca sempre falha.
+  let s = await waitForSession(3000);
+  // 2) token_hash: verificação explícita, sem depender de verificador PKCE.
+  if(!s && p.token_hash){
+    try{ const {error} = await client().auth.verifyOtp({type:'recovery', token_hash:p.token_hash}); if(error) throw error; s = await waitForSession(2000); }
+    catch(e){ setRecoveryReady(false,'Não consegui validar o link de recuperação: '+e.message+' — peça um novo link pelo botão “Esqueci a senha” na tela de entrar, neste mesmo navegador.'); return true; }
+  }
+  // 3) ?code= sem sessão: troca explícita, uma única vez.
+  if(!s && p.code && !codeExchangeAttempted){
+    codeExchangeAttempted = true;
+    try{ const {error} = await client().auth.exchangeCodeForSession(p.code); if(error) throw error; s = await waitForSession(2000); }
+    catch(e){
+      setRecoveryReady(false,'Não consegui usar o link de recuperação: '+e.message+' — o link só vale 5 minutos, uma vez, e só no navegador que pediu a redefinição. Se este link veio de outro lugar, peça um novo pelo botão “Esqueci a senha” na tela de entrar, neste mesmo navegador.');
+      return true;
+    }
+  }
+  // 4) Recarregamento no meio da troca: sessão já existe, cartão reaparece.
+  if(!s) s = await waitForSession(1000);
+  if(s){
+    session = s;
+    cleanRecoveryUrl();
+    setRecoveryReady(true,'Digite a nova senha abaixo e toque em Salvar nova senha.');
+    document.getElementById('newPass').focus();
+    return true;
+  }
+  setRecoveryReady(false,'Não consegui entrar com o link de recuperação — ele pode ter expirado ou já ter sido usado. Peça um novo link pelo botão “Esqueci a senha” na tela de entrar, neste mesmo navegador.');
+  return true;
 }
 function showLoadError(errs){ const b=document.getElementById('loadError'); b.classList.remove('hidden'); document.getElementById('loadErrorMsg').textContent = errs.join(' | ') + ' — os dados podem estar desatualizados. Toque em Tentar de novo.'; }
 function hideLoadError(){ document.getElementById('loadError').classList.add('hidden'); }
@@ -170,7 +258,7 @@ async function loadAll(){
       try{
         const {data:rows, error} = await c.from(t).select('*').order('created_at',{ascending:true});
         if(error) throw error; data[t]=rows||[]; ok=true;
-      }catch(e){ if(attempt===2) errs.push(t+': '+e.message); }
+      }catch(e){ if(attempt===2) errs.push(t+': '+e.message); else await new Promise(r=>setTimeout(r,400)); }
     }
     if(!ok) data[t]=data[t]||[];
   }
@@ -206,7 +294,7 @@ function render(){
     <h3>Adicionar medicação</h3><label>Nome</label><input id="fMedName"><label>Como tomar</label><input id="fMedInst" placeholder="Ex.: Em gotas, de manhã"><button class="btn" onclick="addMedication()">Adicionar</button><p class="mut">Nunca invente dose: se não foi informada, deixe o campo de como tomar com o que a família confirmou.</p></div>`;
   } else if(tab==='documentos'){
     h=`<div class="card"><h2>Documentos / Prontuário</h2>${data.documents.map(d=>`<div class="item"><b>${esc(d.title)}</b> <span class="badge">${esc(d.category||'')}</span><div class="mut">${esc(d.doc_date||'')} · ${esc(d.summary||'')}</div></div>`).join('')||'<p class="mut">Nenhum documento.</p>'}
-    <h3>Adicionar documento</h3><label>Título</label><input id="fDocTitle"><div class="row"><div><label>Categoria</label><select id="fDocCat"><option>Exame</option><option>Laudo</option><option>Receituário</option><option>Relatório</option><option>Relatório Escolar</option><option>Boletim</option><option>Pedido de exame</option><option>Resultado de exame</option><option>Documento</option></select></div><div><label>Data</label><input id="fDocDate" type="date"></div></div><label>Resumo</label><textarea id="fDocSum" rows="2"></textarea><button class="btn" onclick="addDocument()">Adicionar</button></div>`;
+    <h3>Adicionar documento</h3><label>Título</label><input id="fDocTitle"><div class="row"><div><label>Categoria</label><select id="fDocCat"><option>Exame</option><option>Laudo</option><option>Receituário</option><option>Relatório</option><option>Relatório Escolar</option><option>Boletim</option><option>Pedido de exame</option><option>Resultado de exame</option><option>Documento</option><option>Avaliação</option><option>Plano terapêutico</option><option>Orientação</option><option>Orientação para casa</option><option>Comunicado</option><option>Adaptação / PEI</option></select></div><div><label>Data</label><input id="fDocDate" type="date"></div></div><label>Resumo</label><textarea id="fDocSum" rows="2"></textarea><button class="btn" onclick="addDocument()">Adicionar</button></div>`;
   } else if(tab==='mural'){
     h=`<div class="card"><h2>Mural — todos podem postar</h2>${[...data.messages].reverse().map(m=>`<div class="item"><span class="pill">${esc(m.kind||'recado')}</span> <b>${esc(m.author||'')}</b> <span class="mut">${fmt(m.created_at)}</span><div>${esc(m.body)}</div></div>`).join('')||'<p class="mut">Nenhuma mensagem.</p>'}
     <h3>Postar</h3><label>Tipo</label><select id="fMsgKind"><option value="recado">Recado</option><option value="dica">Dica</option><option value="alerta">Alerta</option></select><label>Mensagem</label><textarea id="fMsgBody" rows="3"></textarea><button class="btn" onclick="addMessage()">Postar no mural</button></div>`;
@@ -215,6 +303,7 @@ function render(){
     <h3>Adicionar item</h3><div class="row"><div><label>Horário</label><input id="fRtTime" placeholder="07:00"></div><div><label>Título</label><input id="fRtTitle"></div></div><button class="btn" onclick="addRoutine()">Adicionar</button></div>`;
   } else if(tab==='equipe'){
     h=`<div class="card"><h2>Equipe</h2>${data.profiles.map(p=>`<div class="item"><b>${esc(p.name)}</b> <span class="badge">${esc(p.role||'')}</span><div class="mut">${esc(p.email||'')} ${esc(p.phone||'')}</div></div>`).join('')||'<p class="mut">Nenhum perfil.</p>'}
+    <h3>Minha conta</h3><p class="mut">Logado como ${esc(session?.user?.email||'')}</p><button class="btn ghost" onclick="changePassword()">Trocar minha senha</button>
     <h3>Adicionar perfil</h3><div class="row"><div><label>Nome</label><input id="fPrName"></div><div><label>Função</label><input id="fPrRole" placeholder="Ex.: Fonoaudióloga"></div></div><div class="row"><div><label>E-mail</label><input id="fPrEmail" type="email"></div><div><label>Telefone</label><input id="fPrPhone"></div></div><button class="btn" onclick="addProfile()">Adicionar perfil</button>
     ${data.profiles.length===0?'<h3>Primeira carga</h3><p class="mut">As tabelas estão vazias. Toque para semear os dados reais do Cuidart (perfis, agenda, remédios, documentos, mural e rotina).</p><button class="btn" onclick="seedAll()">Semear dados do Cuidart</button>':''}</div>`;
   }
@@ -223,12 +312,12 @@ function render(){
 window.setTab=t=>{tab=t;render();};
 window.quickDoc=(cat,label)=>{tab='documentos';render();document.getElementById('fDocCat').value=cat;document.getElementById('fDocTitle').focus();alert('Anexando como '+label+' — preencha o título e o resumo e toque em Adicionar.');};
 async function insert(table,row){ const {error}=await client().from(table).insert(row); if(error) throw error; await loadAll(); }
-window.addAppointment=async()=>{try{await insert('appointments',{title:document.getElementById('fApTitle').value,profile_name:activeProfile()?.name||'',starts_at:new Date(document.getElementById('fApStart').value).toISOString(),ends_at:new Date(document.getElementById('fApEnd').value).toISOString(),location:document.getElementById('fApLoc').value,notes:''});}catch(e){alert('Erro: '+e.message)}};
-window.addMedication=async()=>{try{await insert('medications',{name:document.getElementById('fMedName').value,instructions:document.getElementById('fMedInst').value});}catch(e){alert('Erro: '+e.message)}};
-window.addDocument=async()=>{try{await insert('documents',{title:document.getElementById('fDocTitle').value,category:document.getElementById('fDocCat').value,doc_date:document.getElementById('fDocDate').value||null,summary:document.getElementById('fDocSum').value});}catch(e){alert('Erro: '+e.message)}};
-window.addMessage=async()=>{try{await insert('messages',{author:activeProfile()?.name||session?.user?.email||'',kind:document.getElementById('fMsgKind').value,body:document.getElementById('fMsgBody').value});}catch(e){alert('Erro: '+e.message)}};
-window.addRoutine=async()=>{try{await insert('routine_items',{title:document.getElementById('fRtTitle').value,time_text:document.getElementById('fRtTime').value});}catch(e){alert('Erro: '+e.message)}};
-window.addProfile=async()=>{try{await insert('profiles',{name:document.getElementById('fPrName').value,role:document.getElementById('fPrRole').value,email:document.getElementById('fPrEmail').value,phone:document.getElementById('fPrPhone').value});}catch(e){alert('Erro: '+e.message)}};
+window.addAppointment=async()=>{const t=document.getElementById('fApTitle').value.trim(), s=document.getElementById('fApStart').value, e=document.getElementById('fApEnd').value; if(!t){alert('Digite o título do compromisso.');return;} if(!s||!e){alert('Informe o início e o fim do compromisso.');return;} if(new Date(e)<=new Date(s)){alert('O fim precisa ser depois do início.');return;} try{await insert('appointments',{title:t,profile_name:activeProfile()?.name||'',starts_at:new Date(s).toISOString(),ends_at:new Date(e).toISOString(),location:document.getElementById('fApLoc').value,notes:''});}catch(e){alert('Erro: '+e.message)}};
+window.addMedication=async()=>{if(!document.getElementById('fMedName').value.trim()){alert('Digite o nome da medicação.');return;} try{await insert('medications',{name:document.getElementById('fMedName').value,instructions:document.getElementById('fMedInst').value});}catch(e){alert('Erro: '+e.message)}};
+window.addDocument=async()=>{if(!document.getElementById('fDocTitle').value.trim()){alert('Digite o título do documento.');return;} try{await insert('documents',{title:document.getElementById('fDocTitle').value,category:document.getElementById('fDocCat').value,doc_date:document.getElementById('fDocDate').value||null,summary:document.getElementById('fDocSum').value});}catch(e){alert('Erro: '+e.message)}};
+window.addMessage=async()=>{if(!document.getElementById('fMsgBody').value.trim()){alert('Escreva a mensagem antes de postar.');return;} try{await insert('messages',{author:activeProfile()?.name||session?.user?.email||'',kind:document.getElementById('fMsgKind').value,body:document.getElementById('fMsgBody').value});}catch(e){alert('Erro: '+e.message)}};
+window.addRoutine=async()=>{if(!document.getElementById('fRtTitle').value.trim()){alert('Digite o título do item da rotina.');return;} try{await insert('routine_items',{title:document.getElementById('fRtTitle').value,time_text:document.getElementById('fRtTime').value});}catch(e){alert('Erro: '+e.message)}};
+window.addProfile=async()=>{if(!document.getElementById('fPrName').value.trim()){alert('Digite o nome do perfil.');return;} try{await insert('profiles',{name:document.getElementById('fPrName').value,role:document.getElementById('fPrRole').value,email:document.getElementById('fPrEmail').value,phone:document.getElementById('fPrPhone').value});}catch(e){alert('Erro: '+e.message)}};
 async function tableIsEmpty(c, table){
   const {count, error} = await c.from(table).select('*', {count:'exact', head:true});
   if(error) throw new Error(table+': '+error.message);
@@ -253,22 +342,31 @@ window.seedAll=async()=>{
   }catch(e){alert('Erro ao semear: '+e.message)}
 };
 function watchAuth(){
-  // O Supabase dispara PASSWORD_RECOVERY quando o link de recuperação é processado.
-  // Antes ninguém ouvia esse evento: o link só abria a tela inicial, sem opção de trocar a senha.
-  try{ client().auth.onAuthStateChange((event)=>{ if(event==='PASSWORD_RECOVERY') showRecovery(); }); }catch(e){}
+  // Registrado ANTES de qualquer getSession: o Supabase dispara
+  // PASSWORD_RECOVERY quando o link de recuperação é processado, e esse
+  // evento pode chegar antes do primeiro getSession terminar.
+  try{ client().auth.onAuthStateChange((event, s)=>{
+    if(s) session = s;
+    if(event==='PASSWORD_RECOVERY'){ showRecoveryCard(); setRecoveryReady(true,'Digite a nova senha abaixo e toque em Salvar nova senha.'); }
+  }); }catch(e){}
 }
 async function checkSession(){
+  if(recoveryMode) return; // nunca sobrescrever o cartão de nova senha
   try{ const {data:{session:s}} = await client().auth.getSession(); session=s;
-    // Link de recuperação: o supabase-js já cria a sessão a partir do #access_token,
-    // mas a tela precisa ser a de criar nova senha — não a inicial.
-    if(recoveryMode || isRecoveryLink()){ showRecovery(); return; }
     document.getElementById('view-auth').classList.toggle('hidden', !!s);
     document.getElementById('view-app').classList.toggle('hidden', !s);
     document.getElementById('logoutBtn').classList.toggle('hidden', !s);
     if(s){ render(); await loadAll(); }
   }catch(e){ document.getElementById('authMsg').textContent = e.message; }
 }
-document.getElementById('signinBtn').onclick=async()=>{const b=document.getElementById('signinBtn'); setBusy(b,'Entrando…'); try{const {error}=await client().auth.signInWithPassword({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; await checkSession();}catch(e){document.getElementById('authMsg').textContent=e.message;}finally{setBusy(b,null);}};
+window.changePassword=()=>{
+  recoveryReturnToApp = !!session;
+  recoveryMode = true;
+  showRecoveryCard();
+  setRecoveryReady(!!session, session ? 'Digite a nova senha abaixo e toque em Salvar nova senha.' : 'Sua sessão expirou. Entre de novo e use “Trocar minha senha”.');
+  document.getElementById('newPass').focus();
+};
+document.getElementById('signinBtn').onclick=async()=>{const b=document.getElementById('signinBtn'); setBusy(b,'Entrando…'); try{const {error}=await client().auth.signInWithPassword({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; sessionStorage.removeItem('cuidart_recovery'); recoveryMode=false; await checkSession();}catch(e){document.getElementById('authMsg').textContent=e.message;}finally{setBusy(b,null);}};
 document.getElementById('signupBtn').onclick=async()=>{const b=document.getElementById('signupBtn'); setBusy(b,'Criando…'); try{const {error}=await client().auth.signUp({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; document.getElementById('authMsg').textContent='Conta criada. Verifique o e-mail se o Supabase pedir confirmação, depois toque em Entrar.';}catch(e){document.getElementById('authMsg').textContent=e.message;}finally{setBusy(b,null);}};
 document.getElementById('forgotBtn').onclick=async()=>{
   const b=document.getElementById('forgotBtn'), m=document.getElementById('forgotMsg');
@@ -288,17 +386,30 @@ document.getElementById('savePassBtn').onclick=async()=>{
   if(p1!==p2){ m.textContent='As duas senhas não são iguais.'; return; }
   setBusy(b,'Salvando…');
   try{
+    // Sem sessão de recuperação, o updateUser falha com "Auth session missing".
+    // Verifica antes, em vez de deixar o usuário digitar a senha à toa.
+    const {data:{session:s}} = await client().auth.getSession();
+    if(!s) throw new Error('Sem sessão de recuperação — o link expirou ou já foi usado. Peça um novo link em Esqueci a senha.');
     const {error}=await client().auth.updateUser({password:p1});
     if(error) throw error;
     m.textContent='Nova senha salva. Você já está dentro do Cuidart.';
-    recoveryMode = false;
+    recoveryMode = false; recoveryReady = false;
+    sessionStorage.removeItem('cuidart_recovery');
     document.getElementById('view-recovery').classList.add('hidden');
+    document.getElementById('newPass').value=''; document.getElementById('newPass2').value='';
     await checkSession();
   }catch(e){ m.textContent='Não consegui salvar a nova senha: '+e.message+' — peça um novo link em Esqueci a senha.'; }
   finally{ setBusy(b,null); }
 };
+document.getElementById('cancelRecoveryBtn').onclick=async()=>{
+  recoveryMode = false; recoveryReady = false; recoveryReturnToApp = false;
+  sessionStorage.removeItem('cuidart_recovery');
+  document.getElementById('view-recovery').classList.add('hidden');
+  document.getElementById('recoveryMsg').textContent='';
+  await checkSession();
+};
 document.getElementById('retryLoadBtn').onclick=()=>{ hideLoadError(); loadAll(); };
-document.getElementById('logoutBtn').onclick=async()=>{await client().auth.signOut(); location.reload();};
+document.getElementById('logoutBtn').onclick=async()=>{ try{ await client().auth.signOut(); }catch(e){} sessionStorage.removeItem('cuidart_recovery'); recoveryMode=false; location.reload(); };
 document.getElementById('saveCfgBtn').onclick=()=>{localStorage.setItem('cuidart_sb_url',document.getElementById('cfgUrl').value);localStorage.setItem('cuidart_sb_anon',document.getElementById('cfgKey').value);location.reload();};
 document.getElementById('activeProfile').onchange=render;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;document.getElementById('installBar').classList.remove('hidden');});
@@ -323,8 +434,26 @@ if('serviceWorker' in navigator){
 if(window.matchMedia('(display-mode: standalone)').matches) document.getElementById('installBar').classList.add('hidden');
 // Quando a chave já vem do Vercel, o bloco de configuração manual só confunde (campo vazio).
 if(window.CUIDART_CONFIG && window.CUIDART_CONFIG.anonKey) document.getElementById('cfgDetails').style.display='none';
-if(SUPABASE_KEY){ watchAuth(); checkSession(); }
-else { document.getElementById('authMsg').textContent='Falta a chave pública do Supabase. Abra a configuração abaixo e salve a chave, ou configure no Vercel.'; }
+async function init(){
+  if(!SUPABASE_KEY){ document.getElementById('authMsg').textContent='Falta a chave pública do Supabase. Abra a configuração abaixo e salve a chave, ou configure no Vercel.'; return; }
+  watchAuth(); // listener ANTES de qualquer getSession / troca de código
+  // Link com erro (ex.: expirado) vindo do Supabase: antes era ignorado e o
+  // usuário só via a tela de login, sem explicação nenhuma.
+  const rp = recoveryParams();
+  if(rp.error && !hasRecoverySignal()){
+    document.getElementById('authMsg').textContent='O link não funcionou: '+(rp.errorDesc||rp.error)+' — peça um novo link pelo botão “Esqueci a senha”.';
+  }
+  // Link de recuperação tem prioridade sobre a sessão normal: ele precisa
+  // ser processado (verifyOtp / exchangeCodeForSession) ANTES de decidir
+  // qual tela mostrar. Antes, checkSession() rodava primeiro, via a sessão
+  // ainda vazia e mostrava a tela de login — e o cartão nunca aparecia.
+  if(hasRecoverySignal() || sessionStorage.getItem('cuidart_recovery')==='1'){
+    await handleRecoveryLink();
+    return;
+  }
+  await checkSession();
+}
+init();
 </script>
 </body>
 </html>
