@@ -126,11 +126,15 @@ function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt
 function fmt(dt){ if(!dt) return ''; const d=new Date(dt); return d.toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }
 async function loadAll(){
   const c = client();
+  let errs=[];
   for(const t of Object.keys(data)){
-    const {data:rows, error} = await c.from(t).select('*').order('created_at',{ascending:true});
-    if(error) throw error; data[t]=rows||[];
+    try{
+      const {data:rows, error} = await c.from(t).select('*').order('created_at',{ascending:true});
+      if(error) throw error; data[t]=rows||[];
+    }catch(e){ errs.push(t+': '+e.message); data[t]=data[t]||[]; }
   }
   render();
+  if(errs.length) document.getElementById('tabContent').insertAdjacentHTML('beforeend','<div class="card"><h2>Não consegui carregar os dados</h2><p class="mut">'+esc(errs.join(' | '))+'</p><p class="mut">Saia e entre de novo. Se continuar, fale com o Hilvanir.</p></div>');
 }
 function activeProfile(){ const s=document.getElementById('activeProfile'); return data.profiles.find(p=>p.name===s.value) || data.profiles[0]; }
 function renderTabs(){ document.getElementById('tabs').innerHTML = TABS.map(([k,l])=>`<button class="${tab===k?'on':''}" data-tab="${k}">${l}</button>`).join('');
@@ -198,7 +202,7 @@ async function checkSession(){
     document.getElementById('view-auth').classList.toggle('hidden', !!s);
     document.getElementById('view-app').classList.toggle('hidden', !s);
     document.getElementById('logoutBtn').classList.toggle('hidden', !s);
-    if(s) await loadAll();
+    if(s){ render(); await loadAll(); }
   }catch(e){ document.getElementById('authMsg').textContent = e.message; }
 }
 document.getElementById('signinBtn').onclick=async()=>{try{const {error}=await client().auth.signInWithPassword({email:document.getElementById('authEmail').value,password:document.getElementById('authPass').value}); if(error) throw error; await checkSession();}catch(e){document.getElementById('authMsg').textContent=e.message;}};
