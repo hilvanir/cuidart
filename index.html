@@ -58,8 +58,8 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
   <section id="view-recovery" class="card hidden" style="border:2px solid var(--teal)">
     <h2>Criar nova senha</h2>
     <p class="mut">Você chegou pelo link de recuperação de senha. Digite a nova senha abaixo e toque em Salvar nova senha.</p>
-    <label>Nova senha</label><input id="newPass" type="password" placeholder="Mínimo de 6 caracteres" autocomplete="new-password">
-    <label>Repetir a nova senha</label><input id="newPass2" type="password" placeholder="Digite a nova senha de novo" autocomplete="new-password">
+    <label>Nova senha</label><div style="display:flex;gap:6px;align-items:center"><input id="newPass" type="password" placeholder="Mínimo de 6 caracteres" autocomplete="new-password" style="flex:1;margin:4px 0 8px"><button type="button" class="btn ghost" id="toggleNewPass" style="padding:8px 10px;white-space:nowrap">Mostrar</button></div>
+    <label>Repetir a nova senha</label><div style="display:flex;gap:6px;align-items:center"><input id="newPass2" type="password" placeholder="Digite a nova senha de novo" autocomplete="new-password" style="flex:1;margin:4px 0 8px"><button type="button" class="btn ghost" id="toggleNewPass2" style="padding:8px 10px;white-space:nowrap">Mostrar</button></div>
     <button class="btn" id="savePassBtn">Salvar nova senha</button>
     <button class="btn ghost" id="cancelRecoveryBtn" style="margin-top:8px">Voltar para entrar</button>
     <p class="mut" id="recoveryMsg"></p>
@@ -69,7 +69,7 @@ footer{max-width:900px;margin:0 auto;padding:0 14px 30px;color:var(--mut);font-s
     <h2>Entrar no Cuidart</h2>
     <p class="mut">Todos veem tudo. O login só identifica quem está usando, para registrar quem postou ou confirmou. Crie sua conta com e-mail e senha — a primeira conta pode ser a da família.</p>
     <label>E-mail</label><input id="authEmail" type="email" placeholder="voce@email.com" autocomplete="email">
-    <label>Senha</label><input id="authPass" type="password" placeholder="Senha" autocomplete="current-password">
+    <label>Senha</label><div style="display:flex;gap:6px;align-items:center"><input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" style="flex:1;margin:4px 0 8px"><button type="button" class="btn ghost" id="toggleAuthPass" style="padding:8px 10px;white-space:nowrap">Mostrar</button></div>
     <div class="row"><button class="btn" id="signinBtn">Entrar</button><button class="btn ghost" id="signupBtn">Criar conta</button></div>
     <button class="btn ghost" id="forgotBtn" style="margin-top:8px">Esqueci a senha</button>
     <p class="mut" id="authMsg"></p>
@@ -409,6 +409,8 @@ document.getElementById('cancelRecoveryBtn').onclick=async()=>{
   await checkSession();
 };
 document.getElementById('retryLoadBtn').onclick=()=>{ hideLoadError(); loadAll(); };
+function bindToggle(btnId,inputId){const b=document.getElementById(btnId),i=document.getElementById(inputId);if(!b||!i)return;b.onclick=()=>{const show=i.type==='password';i.type=show?'text':'password';b.textContent=show?'Ocultar':'Mostrar';};}
+bindToggle('toggleAuthPass','authPass');bindToggle('toggleNewPass','newPass');bindToggle('toggleNewPass2','newPass2');
 document.getElementById('logoutBtn').onclick=async()=>{ try{ await client().auth.signOut(); }catch(e){} sessionStorage.removeItem('cuidart_recovery'); recoveryMode=false; location.reload(); };
 document.getElementById('saveCfgBtn').onclick=()=>{localStorage.setItem('cuidart_sb_url',document.getElementById('cfgUrl').value);localStorage.setItem('cuidart_sb_anon',document.getElementById('cfgKey').value);location.reload();};
 document.getElementById('activeProfile').onchange=render;
